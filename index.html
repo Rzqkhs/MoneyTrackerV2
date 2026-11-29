@@ -437,6 +437,9 @@ svg.logo{display:block;width:72px;height:72px;border-radius:20px}
 html.lock #toast{bottom:auto;top:calc(env(safe-area-inset-top) + 14px);transform:translate(-50%,-14px)}
 html.lock #toast.on{transform:translate(-50%,0)}
 @media (max-width:350px){.ty button{font-size:12.5px}.ty{margin:0 2px}.tab{font-size:11px}}
+.demo .nb{display:flex;align-items:center;gap:10px;flex:none}
+.demo .nb .i{width:16px;height:16px}
+.demo .nb button:last-child{text-decoration:none;color:var(--ink-3);display:grid;place-items:center;width:28px;height:28px;margin:-6px -8px -6px 0}
 
 </style>
 </head>
@@ -1140,7 +1143,7 @@ function closeLayer(L, fromPop) {
   const gone = stack.splice(idx);
   gone.forEach(x => {
     x.closed = true;
-    x.el.classList.remove('on');
+    x.el.classList.remove('on'); x.el.classList.add('gone');
     setTimeout(() => x.el.remove(), 330);
     if (x.o.onClose) { try { x.o.onClose(x); } catch (e) { console.error(e); } }
   });
@@ -1259,19 +1262,21 @@ A.ppYear = el => { const L = layerOf(el); if (L) L.pp.move(+el.dataset.d); };
 A.ppPick = el => { const L = layerOf(el); if (L) L.pp.pick(el.dataset.v); };
 
 /* ---------- delegasi peristiwa ---------- */
+/* lembar yang sedang menutup (animasi) tidak boleh menjalankan aksi lagi: mencegah ketukan ganda */
+const isGone = el => { const l = el.closest && el.closest('.layer.gone'); return !!l; };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
-  if (!el || el.disabled) return;
+  if (!el || el.disabled || isGone(el)) return;
   const fn = A[el.dataset.act];
   if (fn) fn(el, e);
 });
 document.addEventListener('input', e => {
   const el = e.target.closest('[data-in]');
-  if (el && IN[el.dataset.in]) IN[el.dataset.in](el, e);
+  if (el && !isGone(el) && IN[el.dataset.in]) IN[el.dataset.in](el, e);
 });
 document.addEventListener('change', e => {
   const el = e.target.closest('[data-ch]');
-  if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el, e);
+  if (el && !isGone(el) && CH[el.dataset.ch]) CH[el.dataset.ch](el, e);
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && stack.length) { closeLayer(stack[stack.length - 1]); return; }
@@ -1331,6 +1336,18 @@ function dayTotalsHtml(d) {
   return '<span class="dt num amt">' + (d.i ? '<em class="pos">' + esc(moneyP(d.i, base, '+')) + '</em>' : '') +
     (d.e ? '<em>' + esc(moneyP(d.e, base, '−')) + '</em>' : '') + '</span>';
 }
+/* ingatkan mencadangkan data bila sudah lama (data hanya ada di HP ini) */
+function needBackup() {
+  const P = DB.prefs, now = Date.now();
+  if (P.nudge && P.nudge > now) return false;
+  let n = 0, oldest = now;
+  DB.ledgers.forEach(l => { n += l.tx.length; l.tx.forEach(x => { if (x.ts && x.ts < oldest) oldest = x.ts; }); });
+  if (n < 15) return false;
+  return now - (P.backup || oldest) > 30 * 864e5;
+}
+A.nudgeLater = () => { DB.prefs.nudge = Date.now() + 14 * 864e5; commit(); };
+A.nudgeNow = () => { setTab('more'); };
+
 function listHtml(list, rowFn, noTot) {
   return groupByDate(sortedTx(list)).map(g =>
     '<section class="dg"><div class="dh"><span>' + esc(dayLabel(g.date)) + '</span>' + (noTot ? '' : dayTotalsHtml(dayTotals(g.items))) + '</div>' +
@@ -1395,6 +1412,7 @@ SCREENS.ledger = function () {
     '<button class="ib" data-act="search" aria-label="' + esc(t('search')) + '">' + ic('search') + '</button>' +
     '<button class="ib" data-act="view" aria-label="' + esc(t(ui.view === 'list' ? 'view.cal' : 'view.list')) + '">' + ic(ui.view === 'list' ? 'cal' : 'list') + '</button></header>';
 
+  if (!L.demo && needBackup()) h += '<div class="demo"><span>' + esc(t('backup.nudge')) + '</span><span class="nb"><button data-act="nudgeNow">' + esc(t('backup.nudge.go')) + '</button><button data-act="nudgeLater" aria-label="' + esc(t('close')) + '">' + ic('x') + '</button></span></div>';
   if (L.demo) h += '<div class="demo"><span>' + esc(t('demo.banner')) + '</span><button data-act="demoClear">' + esc(t('demo.clear')) + '</button></div>';
   h += '<div class="mnav"><button class="mlabel" data-act="mPick">' + esc(monthLabel(ui.month)) + ic('down') + '</button><span class="grow"></span>' +
     '<button class="ib" data-act="mPrev" aria-label="' + esc(t('prev')) + '">' + ic('back') + '</button>' +
@@ -2548,10 +2566,29 @@ SCREENS.more = function () {
     if (deferredInstall) h += setRow('phone', t('install'), t('install.t'), 'install');
     else h += '<div class="li note-r">' + tile('phone', 'sq') + '<span class="m"><b>' + esc(t('install')) + '</b><small class="wrap">' + esc(t(isIOS() ? 'install.ios' : 'install.hint')) + '</small></span></div>';
   }
-  h += '<div class="li note-r">' + tile('lock', 'sq') + '<span class="m"><b>' + esc(t('privacy')) + '</b><small class="wrap">' + esc(t('privacy.t')) + '</small></span></div></div>' +
+  h += '<div class="li note-r">' + tile('check', 'sq') + '<span class="m"><b>' + esc(t('offline.t')) + '</b><small class="wrap" id="offSt">' + esc(t('offline.wait')) + '</small></span></div>' +
+    '<div class="li note-r">' + tile('lock', 'sq') + '<span class="m"><b>' + esc(t('privacy')) + '</b><small class="wrap">' + esc(t('privacy.t')) + '</small></span></div></div>' +
     '<p class="ver">Kasku ' + VERSION + '</p>';
+  setTimeout(offlineCheck, 0);
   return h;
 };
+
+/* ---------- status offline ---------- */
+async function offlineReady() {
+  if (!/^https?:$/.test(location.protocol)) return 'local';
+  try {
+    if (!('caches' in window)) return 'no';
+    const idx = new URL('index.html', location.href).href;
+    for (const k of await caches.keys()) {
+      if (k.indexOf('kasku-') !== 0) continue;
+      if (await (await caches.open(k)).match(idx)) return 'ok';
+    }
+  } catch (e) {}
+  return 'no';
+}
+function offlineCheck() {
+  offlineReady().then(r => { const el = $('#offSt'); if (el) el.textContent = t(r === 'no' ? 'offline.no' : r === 'local' ? 'offline.local' : 'offline.ok'); });
+}
 
 /* ---------- pengaturan ---------- */
 A.setLang = el => { DB.prefs.lang = el.dataset.v; setLang(DB.prefs.lang); commit(); };
@@ -2902,6 +2939,7 @@ CH.rate = el => {
   commit();
 };
 A.ratesFetch = async el => {
+  if (navigator.onLine === false) { toast(t('rates.offline')); return; }
   el.disabled = true; el.style.opacity = '.55';
   const ok = await fetchRates();
   const b = $('#rfBtn'); if (b) { b.disabled = false; b.style.opacity = ''; }
@@ -3075,7 +3113,15 @@ Object.assign(I18N.id, {
   install: 'Pasang di layar utama', 'install.t': 'Buka seperti aplikasi biasa', 'install.ios': 'Di Safari: ketuk Bagikan, lalu Tambah ke Layar Utama.',
   'install.hint': 'Di Chrome: buka menu ⋮, lalu Instal aplikasi atau Tambahkan ke layar utama.',
   privacy: 'Privasi', 'privacy.t': 'Semua data tersimpan hanya di perangkat ini. Tidak ada akun dan tidak ada server.',
-  'onb.tag': 'Catat uang dengan tenang.', 'onb.base': 'Mata uang utama', 'onb.second': 'Mata uang kedua (opsional)', 'onb.start': 'Mulai', 'onb.demo': 'Coba dengan data contoh'
+  'onb.tag': 'Catat uang dengan tenang.', 'onb.base': 'Mata uang utama', 'onb.second': 'Mata uang kedua (opsional)', 'onb.start': 'Mulai', 'onb.demo': 'Coba dengan data contoh',
+  'rates.offline': 'Sedang offline. Ubah kurs secara manual, atau coba lagi saat online.',
+  'offline.t': 'Mode offline',
+  'offline.wait': 'Memeriksa…',
+  'offline.ok': 'Siap. Semua fitur jalan tanpa internet; hanya “Perbarui kurs” yang butuh koneksi.',
+  'offline.no': 'Belum siap. Buka aplikasi sekali lagi saat online agar tersimpan di HP.',
+  'offline.local': 'Berjalan dari berkas di perangkat, tidak butuh internet.',
+  'backup.nudge': 'Sudah lama belum dicadangkan.',
+  'backup.nudge.go': 'Cadangkan'
 });
 
 /* ===== 08-i18n-en.js — English ===== */
@@ -3162,7 +3208,15 @@ Object.assign(I18N.en, {
   privacy: 'Privacy', 'privacy.t': 'All data stays on this device. No account and no server.',
   'onb.tag': 'Track money, calmly.', 'onb.base': 'Main currency', 'onb.second': 'Second currency (optional)', 'onb.start': 'Get started', 'onb.demo': 'Try with sample data',
   'n.tx.one': '1 transaction', 'search.count.one': '1 transaction', 'ledger.sub.one': '{c} currency · 1 ledger', 'bud.n.one': '1 active budget',
-  'cat.used.one': 'Used by 1 transaction', 'cat.delete.blocked.one': 'Used by 1 transaction. Hide it instead to keep the history intact.', 'mem.used.one': 'Used by 1 transaction; can’t be deleted.'
+  'cat.used.one': 'Used by 1 transaction', 'cat.delete.blocked.one': 'Used by 1 transaction. Hide it instead to keep the history intact.', 'mem.used.one': 'Used by 1 transaction; can’t be deleted.',
+  'rates.offline': 'You’re offline. Edit the rate by hand, or try again when online.',
+  'offline.t': 'Offline mode',
+  'offline.wait': 'Checking…',
+  'offline.ok': 'Ready. Everything works without internet; only “Update rates” needs a connection.',
+  'offline.no': 'Not ready yet. Open the app once more while online so it is saved on this phone.',
+  'offline.local': 'Running from a file on this device; no internet needed.',
+  'backup.nudge': 'It’s been a while since your last backup.',
+  'backup.nudge.go': 'Back up'
 });
 
 /* ===== 09-boot.js — sambutan pertama kali & mulai aplikasi ===== */
